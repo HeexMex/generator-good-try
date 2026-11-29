@@ -460,7 +460,7 @@ local stInfo=lb(stCard,"Статус: ВЫКЛ",u(1,-16,1,-70),u(0,8,0,64),tx,17
 local stAutoB=bt(p6,"АВТО-ЛАРЁК: ВЫКЛ",u(1,0,0,40),u(0,0,1,-40),ac,8)
 local afkOn=true
 local bindB,afkB,mailDelayBox,stallDelayBox
-extra.settingsRows=ui("ScrollingFrame",{Size=u(1,0,1,-82),BackgroundTransparency=1,BorderSizePixel=0,ScrollBarThickness=3,CanvasSize=u(0,0,0,450)},p7)
+extra.settingsRows=ui("ScrollingFrame",{Size=u(1,0,1,-82),BackgroundTransparency=1,BorderSizePixel=0,ScrollBarThickness=3,CanvasSize=u(0,0,0,535)},p7)
 do
     local function settingRow(y)
         return ui("Frame",{Size=u(1,-5,0,36),Position=u(0,0,0,y),BackgroundColor3=cd},extra.settingsRows,8,1)
@@ -565,6 +565,76 @@ do
         end
     end)
     g.Destroying:Connect(function() if connection then connection:Disconnect() end end)
+end
+
+do
+    local enabled=false
+    local generation=0
+    local nextCheck=0
+    local row=ui("Frame",{Size=u(1,-5,0,36),Position=u(0,0,0,450),BackgroundColor3=cd},extra.settingsRows,8,1)
+    lb(row,"Авто-колесо и подарки",u(0.8,0,1,0),u(0,10,0,0),sb)
+    local toggle=bt(row,"OFF",u(0,46,0,24),u(1,-54,0,6),bg,6,1)
+    local status=lb(extra.settingsRows,"Колесо: выключено",u(1,-10,0,38),u(0,5,0,490),sb,17)
+    status.TextWrapped=true
+    extra.setWheelAutomation=function(value)
+        value=value==true
+        if enabled==value then return end
+        enabled=value extra.wheelAutomation=value
+        generation+=1 nextCheck=0
+        toggle.Text=value and "ON" or "OFF"
+        toggle.BackgroundColor3=value and ac or bg
+        status.Text=value and "Колесо: проверяю награды." or "Колесо: выключено"
+        if extra.persistRuntime then extra.persistRuntime() end
+    end
+    toggle.Activated:Connect(function() extra.setWheelAutomation(not enabled) end)
+    task.spawn(function()
+        while g.Parent do
+            if enabled and os.clock()>=nextCheck then
+                local current=generation
+                nextCheck=os.clock()+30
+                local playerGui=plr:FindFirstChild("PlayerGui")
+                local panel=playerGui and playerGui:FindFirstChild("WheelPanel",true)
+                local screen=panel and panel:FindFirstAncestorOfClass("ScreenGui")
+                if panel and panel:IsA("GuiObject") and panel.Visible and screen and screen.Enabled then
+                    status.Text="Колесо открыто: ожидаю закрытия."
+                    nextCheck=os.clock()+5
+                else
+                    local getState,spin=Rem:FindFirstChild("GetState"),Rem:FindFirstChild("WheelSpin")
+                    local ok,state=false,nil
+                    if getState and getState:IsA("RemoteFunction") then
+                        ok,state=pcall(function() return getState:InvokeServer() end)
+                    end
+                    if enabled and current==generation and g.Parent then
+                        local daily=ok and type(state)=="table" and state.daily
+                        if not spin or not spin:IsA("RemoteFunction") or type(daily)~="table" or type(daily.pending)~="table" then
+                            status.Text="Колесо: нет актуальных данных; повторю позже."
+                        else
+                            local day=nil
+                            for _,candidate in ipairs(daily.pending) do
+                                if type(candidate)=="number" and candidate%1==0 and candidate>=1 and candidate<=7 then day=candidate break end
+                            end
+                            if day==nil and type(daily.extra)=="number" and daily.extra>=1 then day=0 end
+                            if day~=nil then
+                                status.Text=day==0 and "Колесо: прокрут за задание." or ("Колесо: награда дня "..day..".")
+                                local sent,result=pcall(function() return spin:InvokeServer(day) end)
+                                if enabled and current==generation and g.Parent then
+                                    if sent and type(result)=="table" and result.ok==true then
+                                        status.Text="Колесо: награда получена; проверяю остаток."
+                                        nextCheck=os.clock()+5
+                                    else
+                                        status.Text="Колесо: нет подтверждения; повторю проверку позже."
+                                    end
+                                end
+                            else
+                                status.Text="Колесо: доступных наград пока нет."
+                            end
+                        end
+                    end
+                end
+            end
+            task.wait(1)
+        end
+    end)
 end
 
 do
@@ -3301,7 +3371,7 @@ tB.MouseButton1Click:Connect(function() extra.setSniperRunning(not run) end)
 
 extra.getRuntime=function()
     return {sniper=run,mailTake=takeRun,stall=stRun,trader=extra.traderRunning==true,
-        upkeep=extra.upkeepEnabled==true,claimTasks=extra.claimTasksEnabled==true,potions=itemRule.isEnabled(),taskAutomation=extra.taskAutomation==true}
+        upkeep=extra.upkeepEnabled==true,claimTasks=extra.claimTasksEnabled==true,potions=itemRule.isEnabled(),taskAutomation=extra.taskAutomation==true,wheel=extra.wheelAutomation==true}
 end
 task.spawn(function()
     local previous={}
@@ -3338,6 +3408,7 @@ extra.applyRuntime=function(runtime)
     if type(runtime.upkeep)=="boolean" then extra.setUpkeep(runtime.upkeep) end
     if type(runtime.claimTasks)=="boolean" then extra.setClaimTasks(runtime.claimTasks) end
     if type(runtime.taskAutomation)=="boolean" then extra.setTaskAutomation(runtime.taskAutomation) end
+    if type(runtime.wheel)=="boolean" then extra.setWheelAutomation(runtime.wheel) end
     if type(runtime.mailTake)=="boolean" then extra.setTakeRunning(runtime.mailTake) end
     if type(runtime.stall)=="boolean" then extra.setStallRunning(runtime.stall) end
     if type(runtime.sniper)=="boolean" then extra.setSniperRunning(runtime.sniper) end
