@@ -35,11 +35,20 @@ local function readConfig()
 end
 local loadedConfig=readConfig()
 local savedConfig=loadedConfig or {}
-local configReadable=true
+local configReadable=loadedConfig~=nil
 if not loadedConfig and type(isfile)=="function" then
     local ok,exists=pcall(isfile,configPath)
-    if not ok or exists then configReadable=false end
+    configReadable=ok and exists==false
 end
+-- Do not overwrite an unreadable file, including when its existence cannot be checked.
+function extra.writeConfigFile(path,contents)
+    if type(writefile)~="function" or type(readfile)~="function" then return false end
+    local ok,result=pcall(writefile,path,contents)
+    if not ok or result==false then return false end
+    local verified,actual=pcall(readfile,path)
+    return verified and actual==contents
+end
+extra.configReady=false
 local function configNumber(value,default,minimum,maximum)
     if type(value)~="number" or value~=value then return default end
     return math.clamp(value,minimum,maximum)
@@ -2554,7 +2563,7 @@ do
 
     local lastSavedData=nil
     saveConfig=function(recipientOnly)
-        if type(writefile)~="function" then return false end
+        if not configReadable or type(writefile)~="function" then return false end
         local entry=recipientOnly and readConfig()
         if entry then
             entry.recipient=recipientBook.primary
@@ -2591,14 +2600,17 @@ do
         if type(makefolder)=="function" then pcall(makefolder,"GGT") end
         local ok,encoded=pcall(function() return Http:JSONEncode(entry) end)
         if not ok then return false end
-        if encoded==lastSavedData then return true end
-        local saved=pcall(function() writefile(configPath,encoded) end)
+        if encoded==lastSavedData and type(readfile)=="function" then
+            local verified,existing=pcall(readfile,configPath)
+            if verified and existing==encoded then return true end
+        end
+        local saved=extra.writeConfigFile(configPath,encoded)
         if saved then lastSavedData=encoded end
         return saved
     end
     local runtimeSaveQueued=false
     extra.persistRuntime=function()
-        if extra.configApplying or runtimeSaveQueued then return end
+        if not extra.configReady or extra.configApplying or runtimeSaveQueued then return end
         runtimeSaveQueued=true
         task.delay(0.2,function()
             runtimeSaveQueued=false
@@ -2648,6 +2660,7 @@ do
             return false
         end
         extra.configApplying=true
+        local applied,reason=pcall(function()
         savedConfig=config
         configReadable=true
         setTheme(config.modern==true)
@@ -2671,7 +2684,15 @@ do
         fpsBox.Text=tostring(optCfg.fps)
         applyCustomOpt(table.clone(optCfg))
         if extra.applyRuntime then extra.applyRuntime(config.runtime) end
+        end)
         extra.configApplying=false
+        if not applied then
+            configReadable=false
+            status.Text="Ошибка применения; автозапись остановлена. Исходный файл сохранён."
+            warn("[GGT] Ошибка применения конфига: "..tostring(reason))
+            return false
+        end
+        extra.configReady=true
         status.Text="Конфиг загружен и применён."
         return true
     end
@@ -2693,7 +2714,7 @@ do
         return result
     end
     local function rememberActive()
-        if type(writefile)=="function" then pcall(writefile,markerPath,activeConfig) end
+        return extra.writeConfigFile(markerPath,activeConfig)
     end
     local function publishShared(name,overwrite)
         if not validConfigName(name) or type(readfile)~="function" or type(writefile)~="function" or type(isfile)~="function" then return false,"Executor не поддерживает файлы." end
@@ -2709,7 +2730,7 @@ do
             data.telegramLink=extra.exportSharedTelegram() or data.telegramLink
         end
         local encodedOk,encoded=pcall(function() return Http:JSONEncode(data) end)
-        if not encodedOk or not pcall(writefile,path,encoded) then return false,"Не удалось создать общий конфиг." end
+        if not encodedOk or not extra.writeConfigFile(path,encoded) then return false,"Не удалось записать и проверить общий конфиг." end
         return true
     end
     createProfile.Activated:Connect(function()
@@ -2719,16 +2740,18 @@ do
         local newPath=configFile(name)
         local ok,exists=pcall(isfile,newPath)
         if not ok or exists then status.Text="Конфиг уже существует или недоступен." return end
-        if not configReadable or not saveConfig() then status.Text="Текущий конфиг недоступен для сохранения." return end
-        local oldName,oldPath=activeConfig,configPath
+        if configReadable and not saveConfig() then status.Text="Не удалось сохранить текущий конфиг." return end
+        local oldName,oldPath,oldReadable=activeConfig,configPath,configReadable
         activeConfig,configPath,lastSavedData=name,newPath,nil
-        if not saveConfig() then activeConfig,configPath,lastSavedData=oldName,oldPath,nil status.Text="Ошибка создания конфига." return end
-        rememberActive()
+        configReadable=true
+        if not saveConfig() then activeConfig,configPath,configReadable,lastSavedData=oldName,oldPath,oldReadable,nil status.Text="Ошибка записи или проверки нового конфига." return end
+        extra.configReady=true
+        local remembered=rememberActive()
         local sharedOk,sharedError=publishShared(name,false)
-        status.Text=sharedOk and ("Создан общий конфиг: "..name) or ("Личный конфиг создан. "..sharedError)
+        status.Text=not remembered and "Конфиг создан, но не удалось запомнить выбор." or sharedOk and ("Создан общий конфиг: "..name) or ("Личный конфиг создан. "..sharedError)
     end)
     local function selectProfile(name,shared)
-        if not configReadable or not saveConfig() then status.Text="Текущий конфиг недоступен для сохранения." return end
+        if configReadable and not saveConfig() then status.Text="Не удалось сохранить текущий конфиг." return end
         local loaded=nil
         if shared then
             local ok,data=pcall(function() return Http:JSONDecode(readfile("GGT/shared_config_"..name..".json")) end)
@@ -2750,14 +2773,18 @@ do
             end
             name=candidate
             local ok,encoded=pcall(function() return Http:JSONEncode(loaded) end)
-            if not ok or not pcall(writefile,configFile(name),encoded) then status.Text="Не удалось создать личную копию." return end
+            if not ok or not extra.writeConfigFile(configFile(name),encoded) then status.Text="Не удалось создать личную копию." return end
+        else
+            local ok,data=pcall(function() return Http:JSONDecode(readfile(configFile(name))) end)
+            if not ok or type(data)~="table" or data.version~=1 then status.Text="Конфиг повреждён или недоступен; исходный файл сохранён." return end
+            loaded=data
         end
         local oldName,oldPath=activeConfig,configPath
         activeConfig,configPath,lastSavedData=name,configFile(name),nil
         if not applyCurrent(loaded) then activeConfig,configPath,lastSavedData=oldName,oldPath,nil return end
-        rememberActive()
+        local remembered=rememberActive()
         profileList.Visible=false
-        status.Text="Активный: "..name.." · автосохранение"
+        status.Text=remembered and ("Активный: "..name.." · автосохранение") or "Конфиг применён, но выбор не сохранён."
     end
     publishProfile.Activated:Connect(function()
         if not configReadable or not saveConfig() then status.Text="Не удалось сохранить текущий конфиг." return end
@@ -2765,6 +2792,7 @@ do
         status.Text=written and ("Общий шаблон: "..activeConfig) or err
     end)
     task.defer(function()
+        while g.Parent and not extra.configReady do task.wait(0.1) end
         if not g.Parent or not configReadable then return end
         -- Make the current account's existing named profiles discoverable;
         -- never overwrite an existing shared template during migration.
@@ -2800,7 +2828,7 @@ do
     task.spawn(function()
         while g.Parent do
             task.wait(3)
-            if g.Parent and configReadable and type(writefile)=="function" then saveConfig() end
+            if g.Parent and extra.configReady and not extra.configApplying and configReadable and type(writefile)=="function" then saveConfig() end
         end
     end)
 
@@ -3326,8 +3354,10 @@ end)()
 task.defer(function()
     if not g.Parent then return end
     extra.configApplying=true
-    extra.applyRuntime(savedConfig.runtime)
+    local restored,reason=pcall(extra.applyRuntime,savedConfig.runtime)
     extra.configApplying=false
+    if restored then extra.configReady=true
+    else warn("[GGT] Автосохранение приостановлено: ошибка восстановления конфига: "..tostring(reason)) end
 end)
 
 -- Управление только существующими элементами крутки игры.
