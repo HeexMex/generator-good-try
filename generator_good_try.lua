@@ -314,9 +314,6 @@ do
                                         else
                                             handled[index]=true
                                             local buyOk,result=invoke(trader,"buy",index)
-                                            if buyOk and type(result)=="table" and result.ok and extra.queueTraderPurchase then
-                                                extra.queueTraderPurchase(good.id)
-                                            end
                                             if not running or session~=current then return end
                             if buyOk and type(result)=="table" and result.ok then
                                                 remaining=money-price
@@ -395,13 +392,10 @@ do
         local function showStatus(message)
             sent.Visible=ledgerReady and ledger.inflight~=nil
             retry.Visible=ledgerReady and ledger.inflight~=nil
-            if not ledgerReady then sellStatus.Text="Очередь недоступна: проверь файлы executor."
+            if not ledgerReady then sellStatus.Text="Защита продаж недоступна: проверь файлы executor."
             elseif ledger.inflight then sellStatus.Text="Проверь рынок: "..ledger.inflight..". Затем выбери результат."
             elseif message then sellStatus.Text=message
-            else
-                local count=0 for _,n in pairs(ledger.counts) do count+=n end
-                sellStatus.Text="В очереди: "..count.." · только покупки торгаша"
-            end
+            else sellStatus.Text=enabled and "Проверяю инвентарь и остатки." or "Автопродажа выключена." end
         end
         local function resolveInflight(wasListed)
             if not ledgerReady or not ledger.inflight then return end
@@ -447,13 +441,6 @@ do
                 reserveRows[id].Text=tostring(math.floor(configNumber(reserve,0,0,100000)))
             end
         end
-        extra.queueTraderPurchase=function(id)
-            if not known[id] then return end
-            if not ledgerReady then showStatus() return end
-            ledger.counts[id]=(ledger.counts[id] or 0)+1
-            if not writeLedger() then showStatus() return end
-            showStatus()
-        end
         extra.setTraderSellRunning=function(value)
             enabled=value==true extra.traderSellRunning=enabled
             sellGeneration+=1 nextCheck=0
@@ -472,7 +459,7 @@ do
                     local id,price
                     for _,product in ipairs(products) do
                         local n=math.clamp(parseM(rows[product.id].Text),0,1e12)
-                        if (ledger.counts[product.id] or 0)>0 and n>0 then id,price=product.id,n break end
+                        if n>0 then id,price=product.id,n break end
                     end
                     if id then
                         local market=Rem:FindFirstChild("ItemMarket")
@@ -500,7 +487,7 @@ do
                                     for _,product in ipairs(products) do
                                         local n=math.clamp(parseM(rows[product.id].Text),0,1e12)
                                         local reserve=math.clamp(math.floor(tonumber(reserveRows[product.id].Text) or 0),0,100000)
-                                        if (ledger.counts[product.id] or 0)>0 and n>0 and (stock[product.id] or 0)>reserve then id,price=product.id,n break end
+                                        if n>0 and (stock[product.id] or 0)>reserve then id,price=product.id,n break end
                                     end
                                 end
                                 if type(slots)~="table" then showStatus("Не удалось проверить инвентарь.")
