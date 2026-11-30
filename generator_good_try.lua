@@ -2207,7 +2207,8 @@ do
     close.Activated:Connect(function() panel.Visible=false end)
     statsOpenB.Activated:Connect(function() panel.Visible=true end)
     local busy=false
-    local function pairAccount(target,pairing)
+    local statusPriorityUntil=0
+    local function pairAccount(target,pairing,rememberCode)
         if busy or type(requestFn)~="function" then return end
         busy=true status.Text="Привязываю..."
         task.spawn(function()
@@ -2215,12 +2216,33 @@ do
             busy=false code.Text=""
             if not g.Parent then return end
             local statusCode=ok and type(response)=="table" and (response.StatusCode or response.Status)
-            local parsed,data=pcall(function() return Http:JSONDecode(response.Body) end)
+            local parsed,data=pcall(function() return Http:JSONDecode(type(response)=="table" and (response.Body or response.body) or "") end)
             if statusCode==200 and parsed and type(data)=="table" and type(data.client_token)=="string" and #data.client_token>=32 then
                 cfg={url=target,token=data.client_token,enabled=true}
-                if saveSettings() then updateToggle() status.Text="Аккаунт привязан. Отправка статистики включена."
-                else updateToggle() status.Text="Ключ не сохранён executor; общий код поможет восстановить привязку." end
-            else status.Text="Не удалось привязать аккаунт: проверь адрес и код." end
+                local tokenSaved=saveSettings()
+                local codeSaved=true
+                if rememberCode then
+                    local candidate={url=target,code=pairing}
+                    codeSaved=writeVerified(sharedFile,candidate)
+                    if codeSaved then
+                        shared=candidate
+                        savedConfig.telegramLink=table.clone(candidate)
+                        if extra.persistRuntime then extra.persistRuntime() end
+                    end
+                end
+                updateToggle()
+                if not tokenSaved then status.Text="Привязка выполнена, но ключ не сохранён executor."
+                elseif not codeSaved then status.Text="Привязка выполнена, но общий код не сохранён executor."
+                else status.Text="Аккаунт привязан. Отправка статистики включена." end
+            else
+                local detail=parsed and type(data)=="table" and data.detail
+                if statusCode==403 and type(detail)=="string" and detail~="Pairing refused" then status.Text=detail
+                elseif statusCode==403 then status.Text="Сервер отклонил привязку. Проверь отвязку и получи новый /link в нужном Telegram."
+                elseif statusCode==422 then status.Text="Сервер не принял данные. Проверь код /link и имя аккаунта."
+                elseif not statusCode then status.Text="Нет ответа сервера. Проверь интернет и адрес."
+                else status.Text="Сервер не выполнил привязку (HTTP "..tostring(statusCode)..")." end
+            end
+            statusPriorityUntil=os.clock()+30
         end)
     end
     extra.exportSharedTelegram=function()
@@ -2242,10 +2264,7 @@ do
         local target=url.Text:gsub("%s+",""):gsub("/+$","")
         local pairing=code.Text:gsub("%s+","")
         if not validUrl(target) or #pairing<20 or #pairing>100 then status.Text="Укажи HTTPS-адрес и код из /link." return end
-        local candidate={url=target,code=pairing}
-        if not writeVerified(sharedFile,candidate) then status.Text="Executor не сохранил код. Проверь доступ к файлам." return end
-        shared=candidate
-        pairAccount(target,pairing)
+        pairAccount(target,pairing,true)
     end)
     toggle.Activated:Connect(function()
         if cfg.token=="" then status.Text="Сначала привяжи аккаунт." return end
@@ -2262,7 +2281,7 @@ do
     local session=Http:GenerateGUID(false)
     local seq=0
     extra.statsSession=session extra.statsSequence=0
-    if type(savedConfig.telegramLink)=="table" and validUrl(savedConfig.telegramLink.url) and type(savedConfig.telegramLink.code)=="string"
+    if not shared and type(savedConfig.telegramLink)=="table" and validUrl(savedConfig.telegramLink.url) and type(savedConfig.telegramLink.code)=="string"
         and #savedConfig.telegramLink.code>=20 and #savedConfig.telegramLink.code<=100 then
         shared={url=savedConfig.telegramLink.url,code=savedConfig.telegramLink.code}
     end
@@ -2308,7 +2327,7 @@ do
                 end
                 local ok,response=pcall(function() return requestFn({Url=cfg.url.."/api/heartbeat",Method="POST",Headers={["Content-Type"]="application/json",Authorization="Bearer "..cfg.token},Body=Http:JSONEncode(data)}) end)
                 if ok and type(response)=="table" and (response.StatusCode or response.Status)==401 and shared and shared.url==cfg.url then pairAccount(shared.url,shared.code) end
-                if panel.Visible then status.Text=ok and type(response)=="table" and (response.StatusCode or response.Status)==200 and "Статистика отправлена." or "Не удалось отправить статистику." end
+                if panel.Visible and not busy and os.clock()>=statusPriorityUntil then status.Text=ok and type(response)=="table" and (response.StatusCode or response.Status)==200 and "Статистика отправлена." or "Не удалось отправить статистику." end
                 if not ok or type(response)~="table" or (response.StatusCode or response.Status)~=200 then task.wait(10) else task.wait(60) end
             else
                 task.wait(10)
@@ -2629,7 +2648,7 @@ do
     end
 
     applyTabFields(savedConfig)
-    if type(savedConfig.telegramLink)=="table" and extra.importSharedTelegram then extra.importSharedTelegram(savedConfig.telegramLink) end
+    if type(savedConfig.telegramLink)=="table" and extra.importSharedTelegram and (not extra.exportSharedTelegram or not extra.exportSharedTelegram()) then extra.importSharedTelegram(savedConfig.telegramLink) end
 
     local lastSavedData=nil
     saveConfig=function(recipientOnly)
