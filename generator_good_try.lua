@@ -1032,7 +1032,7 @@ local function scanMyPlates(sortByLabel,suppliedState)
                     markEquipped(state,extra.mailInventoryCache)
                     for _,item in ipairs(extra.mailInventoryCache) do
                         local idV,txtV=plateId(item),type(item)=="table" and rawget(item,"text")
-                        if type(idV)=="string" and idV:sub(1,#pref)==pref and type(txtV)=="string" then
+                        if type(idV)=="string" and #idV>0 and type(txtV)=="string" then
                             bestCnt+=1
                             if not sentPlates[idV] and available(item) then bestMap[idV]={label=txtV.." ["..tostring(rawget(item,"rarity") or "").."]",originality=extra.plateOriginality(item)} end
                         end
@@ -1049,24 +1049,28 @@ local function scanMyPlates(sortByLabel,suppliedState)
             if index == nil and rawget(obj,"hasCar") == false then index = 0 end
             if type(inventory)=="table" and type(index)=="number" and index>=0 and type(rawget(obj,"wall"))=="table" then
                 local id = plateId(rawget(inventory,index))
-                if index ~= 0 and (type(id)~="string" or id:sub(1,#pref)~=pref) then continue end
-                hasMountState = true
-                extra.mailInventoryCache=rawget(obj,"rawInventory") or inventory
-                markEquipped(obj,inventory)
-                local valid,tmp=0,{}
+                if index ~= 0 and type(id)~="string" then continue end
+                local valid,tmp,ownEvidence=0,{},false
                 for _,item in ipairs(inventory) do
                     if type(item)=="table" then
                         local idV=plateId(item)
                         local txtV=rawget(item,"text")
-                        if type(idV)=="string" and idV:sub(1,#pref)==pref and type(txtV)=="string" then
+                        if type(idV)=="string" and #idV>0 and type(txtV)=="string" then
                             valid=valid+1
+                            if idV:sub(1,#pref)==pref then ownEvidence=true end
                             if not sentPlates[idV] and available(item) then
                                 tmp[idV]={label=txtV.." ["..tostring(rawget(item,"rarity") or "").."]",originality=extra.plateOriginality(item)}
                             end
                         end
                     end
                 end
-                if valid>=bestCnt and valid>0 then bestCnt,bestMap=valid,tmp currentInventory,currentState=inventory,obj end
+                if ownEvidence and valid>=bestCnt and valid>0 then
+                    hasMountState=true
+                    bestCnt,bestMap=valid,tmp currentInventory,currentState=inventory,obj
+                    extra.mailInventoryCache=rawget(obj,"rawInventory") or inventory
+                    mounted={}
+                    markEquipped(obj,inventory)
+                end
             end
         end
     end
