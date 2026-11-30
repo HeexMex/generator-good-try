@@ -189,7 +189,13 @@ local st=lb(stC,"Ожидание | Успешных покупок: 0",u(1,-14,
 local tB=bt(p1,"СНАЙПЕР: ВЫКЛ",u(1,0,0,36),u(0,0,1,-36),ac,8)
 local refreshTraderFilters
 do
-    local trCard=ui("Frame",{Size=u(1,0,0,194),BackgroundColor3=cd},p4,8,1)
+    local tabBuy=bt(p4,"ПОКУПКА",u(0.5,-3,0,28),u(0,0,0,0),ac,6)
+    local tabSell=bt(p4,"АВТОПРОДАЖА",u(0.5,-3,0,28),u(0.5,3,0,0),cd,6)
+    local traderBody=ui("Frame",{Size=u(1,0,1,-34),Position=u(0,0,0,34),BackgroundTransparency=1},p4)
+    local sellBody=ui("Frame",{Size=u(1,0,1,-34),Position=u(0,0,0,34),BackgroundTransparency=1,Visible=false},p4)
+    tabBuy.Activated:Connect(function() traderBody.Visible=true sellBody.Visible=false tabBuy.BackgroundColor3=ac tabSell.BackgroundColor3=cd end)
+    tabSell.Activated:Connect(function() traderBody.Visible=false sellBody.Visible=true tabBuy.BackgroundColor3=cd tabSell.BackgroundColor3=ac end)
+    local trCard=ui("Frame",{Size=u(1,0,0,160),BackgroundColor3=cd},traderBody,8,1)
     local filters = {
         {name="Ролл удачи ×1M"},
         {name="Эликсир / зелье V тира"},
@@ -222,10 +228,10 @@ do
         end
         if balanceBox then balanceBox.Text=tostring(configNumber(savedConfig.traderReserve,0,0,1e15)) end
     end
-    balanceBox=bx(p4,tostring(configNumber(savedConfig.traderReserve,0,0,1e15)),u(0.48,0,0,27),u(0,0,1,-75))
-    lb(p4,"Остаток ₽:",u(0.48,0,0,27),u(0.52,0,1,-75),sb,17)
-    local action=bt(p4,"АВТО-ТОРГАШ: ВЫКЛ",u(1,0,0,36),u(0,0,1,-40),ac,8)
-    local hint = lb(trCard,"Проверка торговца через сервер.",u(1,-24,0,30),u(0,12,0,153),sb,17)
+    balanceBox=bx(traderBody,tostring(configNumber(savedConfig.traderReserve,0,0,1e15)),u(0.48,0,0,27),u(0,0,1,-75))
+    lb(traderBody,"Остаток ₽:",u(0.48,0,0,27),u(0.52,0,1,-75),sb,17)
+    local action=bt(traderBody,"АВТО-ТОРГАШ: ВЫКЛ",u(1,0,0,36),u(0,0,1,-40),ac,8)
+    local hint = lb(trCard,"Проверка торговца через сервер.",u(1,-24,0,16),u(0,12,0,142),sb,17)
     hint.TextWrapped=true
     local running=false
     local session=0
@@ -308,6 +314,9 @@ do
                                         else
                                             handled[index]=true
                                             local buyOk,result=invoke(trader,"buy",index)
+                                            if buyOk and type(result)=="table" and result.ok and extra.queueTraderPurchase then
+                                                extra.queueTraderPurchase(good.id)
+                                            end
                                             if not running or session~=current then return end
                             if buyOk and type(result)=="table" and result.ok then
                                                 remaining=money-price
@@ -336,6 +345,192 @@ do
     action.Activated:Connect(function() setTraderRunning(not running) end)
     balanceBox.FocusLost:Connect(function() savedConfig.traderReserve=parseM(balanceBox.Text) balanceBox.Text=tostring(savedConfig.traderReserve) if extra.persistRuntime then extra.persistRuntime() end end)
     g.Destroying:Connect(function() running=false session=session+1 end)
+
+    do
+        local products={
+            {id="potion_luck_5",name="Удача V"},
+            {id="potion_speed_5",name="Скорость V"},
+            {id="potion_money_5",name="Деньги V"},
+            {id="elixir_5",name="Эликсир V"},
+        }
+        local known={}
+        for _,product in ipairs(products) do known[product.id]=true end
+        local ledgerPath="GGT/trader_sales_"..tostring(plr.UserId)..".json"
+        local ledger={version=1,counts={}}
+        local ledgerReady=false
+        if type(isfile)=="function" and type(readfile)=="function" and type(writefile)=="function" then
+            local checked,exists=pcall(isfile,ledgerPath)
+            if checked and not exists then ledgerReady=true
+            elseif checked then
+                local ok,data=pcall(function() return Http:JSONDecode(readfile(ledgerPath)) end)
+                if ok and type(data)=="table" and data.version==1 and type(data.counts)=="table"
+                    and (data.inflight==nil or known[data.inflight]) then
+                    local valid=true
+                    for id,count in pairs(data.counts) do
+                        if not known[id] or type(count)~="number" or count~=count or count<0 or count%1~=0 or count>100000 then valid=false break end
+                    end
+                    if valid then ledger=data ledgerReady=true end
+                end
+            end
+        end
+        local enabled=false
+        local sellGeneration=0
+        local nextCheck=0
+        local rows,reserveRows={},{}
+        local list=ui("ScrollingFrame",{Size=u(1,-2,1,-110),BackgroundTransparency=1,BorderSizePixel=0,
+            ScrollBarThickness=3,CanvasSize=u(0,0,0,136)},sellBody)
+        lb(sellBody,"Цена за 1 · справа остаток; цена 0 — выкл",u(1,-8,0,20),u(0,4,1,-80),sb,17)
+        local sellStatus=lb(sellBody,"",u(1,-8,0,28),u(0,4,1,-60),sb,17)
+        sellStatus.TextWrapped=true
+        local auto=bt(sellBody,"АВТОПРОДАЖА: ВЫКЛ",u(1,-4,0,30),u(0,2,1,-110),ac,6)
+        local sent=bt(sellBody,"Уже выставлен",u(0.5,-4,0,26),u(0,2,1,-28),cd,6,1)
+        local retry=bt(sellBody,"Не выставлен",u(0.5,-4,0,26),u(0.5,2,1,-28),cd,6,1)
+        local function writeLedger()
+            if not ledgerReady then return false end
+            if type(makefolder)=="function" then pcall(makefolder,"GGT") end
+            local ok,encoded=pcall(function() return Http:JSONEncode(ledger) end)
+            if not ok or not extra.writeConfigFile(ledgerPath,encoded) then ledgerReady=false return false end
+            return true
+        end
+        local function showStatus(message)
+            sent.Visible=ledgerReady and ledger.inflight~=nil
+            retry.Visible=ledgerReady and ledger.inflight~=nil
+            if not ledgerReady then sellStatus.Text="Очередь недоступна: проверь файлы executor."
+            elseif ledger.inflight then sellStatus.Text="Проверь рынок: "..ledger.inflight..". Затем выбери результат."
+            elseif message then sellStatus.Text=message
+            else
+                local count=0 for _,n in pairs(ledger.counts) do count+=n end
+                sellStatus.Text="В очереди: "..count.." · только покупки торгаша"
+            end
+        end
+        local function resolveInflight(wasListed)
+            if not ledgerReady or not ledger.inflight then return end
+            local id=ledger.inflight
+            if wasListed then ledger.counts[id]=math.max(0,(ledger.counts[id] or 0)-1) end
+            ledger.inflight=nil
+            if not writeLedger() then showStatus() return end
+            showStatus()
+        end
+        sent.Activated:Connect(function() resolveInflight(true) end)
+        retry.Activated:Connect(function() resolveInflight(false) end)
+        for index,product in ipairs(products) do
+            local row=ui("Frame",{Size=u(1,-6,0,30),Position=u(0,2,0,(index-1)*34),BackgroundColor3=cd},list,6,1)
+            lb(row,product.name,u(0.33,-6,1,0),u(0,6,0,0),tx,17)
+            local value=type(savedConfig.traderSellPrices)=="table" and savedConfig.traderSellPrices[product.id] or 0
+            local box=bx(row,tostring(configNumber(value,0,0,1e12)),u(0.41,-5,0,24),u(0.34,0,0,3))
+            box.PlaceholderText="Цена"
+            rows[product.id]=box
+            local reserve=type(savedConfig.traderSellReserves)=="table" and savedConfig.traderSellReserves[product.id] or 0
+            local reserveBox=bx(row,tostring(math.floor(configNumber(reserve,0,0,100000))),u(0.23,-4,0,24),u(0.76,0,0,3))
+            reserveBox.PlaceholderText="Ост."
+            reserveRows[product.id]=reserveBox
+            box.FocusLost:Connect(function()
+                local price=math.clamp(parseM(box.Text),0,1e12)
+                box.Text=tostring(price)
+                if type(savedConfig.traderSellPrices)~="table" then savedConfig.traderSellPrices={} end
+                savedConfig.traderSellPrices[product.id]=price
+                if extra.persistRuntime then extra.persistRuntime() end
+            end)
+            reserveBox.FocusLost:Connect(function()
+                local keep=math.clamp(math.floor(tonumber(reserveBox.Text) or 0),0,100000)
+                reserveBox.Text=tostring(keep)
+                if type(savedConfig.traderSellReserves)~="table" then savedConfig.traderSellReserves={} end
+                savedConfig.traderSellReserves[product.id]=keep
+                if extra.persistRuntime then extra.persistRuntime() end
+            end)
+        end
+        extra.refreshTraderSellPrices=function()
+            for id,box in pairs(rows) do
+                local value=type(savedConfig.traderSellPrices)=="table" and savedConfig.traderSellPrices[id] or 0
+                box.Text=tostring(configNumber(value,0,0,1e12))
+                local reserve=type(savedConfig.traderSellReserves)=="table" and savedConfig.traderSellReserves[id] or 0
+                reserveRows[id].Text=tostring(math.floor(configNumber(reserve,0,0,100000)))
+            end
+        end
+        extra.queueTraderPurchase=function(id)
+            if not known[id] then return end
+            if not ledgerReady then showStatus() return end
+            ledger.counts[id]=(ledger.counts[id] or 0)+1
+            if not writeLedger() then showStatus() return end
+            showStatus()
+        end
+        extra.setTraderSellRunning=function(value)
+            enabled=value==true extra.traderSellRunning=enabled
+            sellGeneration+=1 nextCheck=0
+            auto.Text=enabled and "АВТОПРОДАЖА: ВКЛ" or "АВТОПРОДАЖА: ВЫКЛ"
+            auto.BackgroundColor3=enabled and danger or ac
+            if extra.persistRuntime then extra.persistRuntime() end
+            showStatus()
+        end
+        auto.Activated:Connect(function() extra.setTraderSellRunning(not enabled) end)
+        showStatus()
+        task.spawn(function()
+            while g.Parent do
+                if enabled and ledgerReady and not ledger.inflight and os.clock()>=nextCheck then
+                    local current=sellGeneration
+                    nextCheck=os.clock()+30
+                    local id,price
+                    for _,product in ipairs(products) do
+                        local n=math.clamp(parseM(rows[product.id].Text),0,1e12)
+                        if (ledger.counts[product.id] or 0)>0 and n>0 then id,price=product.id,n break end
+                    end
+                    if id then
+                        local market=Rem:FindFirstChild("ItemMarket")
+                        local stateRemote=Rem:FindFirstChild("GetState")
+                        if not market or not stateRemote then showStatus("Рынок или инвентарь недоступен.")
+                        else
+                            local ok,mine=invoke(market,"mine")
+                            if not g.Parent then break end
+                            if not enabled or current~=sellGeneration then continue end
+                            if not ok or type(mine)~="table" or not mine.ok or type(mine.rows)~="table" then
+                                showStatus("Не удалось проверить лоты; повторю позже.")
+                            elseif #mine.rows>=20 then showStatus("Все 20 мест на рынке заняты.")
+                            else
+                                local stateOk,state=invoke(stateRemote)
+                                local slots=stateOk and type(state)=="table" and type(state.inv)=="table" and state.inv.slots
+                                local stock={}
+                                if type(slots)=="table" then for _,slot in ipairs(slots) do
+                                    if type(slot)=="table" and known[slot.id] and type(slot.n)=="number" then stock[slot.id]=(stock[slot.id] or 0)+math.max(0,slot.n) end
+                                end end
+                                if not g.Parent then break end
+                                if not enabled or current~=sellGeneration then continue end
+                                local keep=math.clamp(math.floor(tonumber(reserveRows[id].Text) or 0),0,100000)
+                                if type(slots)=="table" and (stock[id] or 0)<=keep then
+                                    id=nil
+                                    for _,product in ipairs(products) do
+                                        local n=math.clamp(parseM(rows[product.id].Text),0,1e12)
+                                        local reserve=math.clamp(math.floor(tonumber(reserveRows[product.id].Text) or 0),0,100000)
+                                        if (ledger.counts[product.id] or 0)>0 and n>0 and (stock[product.id] or 0)>reserve then id,price=product.id,n break end
+                                    end
+                                end
+                                if type(slots)~="table" then showStatus("Не удалось проверить инвентарь.")
+                                elseif not id then showStatus("Нет предметов сверх заданного остатка.")
+                                else
+                                    price=math.clamp(parseM(rows[id].Text),0,1e12)
+                                    if price<=0 then showStatus("Цена продажи отключена.")
+                                    else
+                                    ledger.inflight=id
+                                    if writeLedger() then
+                                        local sellOk,result=invoke(market,"sell",id,price)
+                                        if sellOk and type(result)=="table" and result.ok==true then
+                                            ledger.counts[id]=math.max(0,(ledger.counts[id] or 0)-1)
+                                            ledger.inflight=nil
+                                            if writeLedger() then nextCheck=os.clock()+5 showStatus("Выставлен: "..id) else showStatus() end
+                                        elseif sellOk and type(result)=="table" and result.ok==false then
+                                            ledger.inflight=nil
+                                            if writeLedger() then showStatus("Рынок отклонил: "..tostring(result.err or result.why or "ошибка")) else showStatus() end
+                                        else showStatus() end
+                                    else showStatus() end
+                                    end
+                                end
+                            end
+                        end
+                    else showStatus() end
+                end
+                task.wait(1)
+            end
+        end)
+    end
 end
 
 local idBox,sumBox,pickB,mSt,mLogScroll
@@ -2667,6 +2862,8 @@ do
                 optimization=table.clone(optCfg),
                 traderFilters={true,true,false},
                 traderReserve=configNumber(savedConfig.traderReserve,0,0,1e15),
+                traderSellPrices=type(savedConfig.traderSellPrices)=="table" and table.clone(savedConfig.traderSellPrices) or {},
+                traderSellReserves=type(savedConfig.traderSellReserves)=="table" and table.clone(savedConfig.traderSellReserves) or {},
                 potionTiers=table.clone(itemRule.tiers), potionMode=itemRule.mode, potionInterval=itemRule.interval.Text, itemThreshold=itemRule.threshold.Text,
                 telegramLink=type(savedConfig.telegramLink)=="table" and table.clone(savedConfig.telegramLink) or nil,
                 afkOn=afkOn,
@@ -2764,6 +2961,7 @@ do
         recipientBook.load(config)
         if type(config.telegramLink)=="table" and extra.importSharedTelegram then extra.importSharedTelegram(config.telegramLink) end
         refreshTraderFilters()
+        if extra.refreshTraderSellPrices then extra.refreshTraderSellPrices() end
         applyTabFields(config)
         optCfg=configOptimization(config.optimization)
         for key,button in pairs(optBtns) do
@@ -3390,7 +3588,7 @@ tB.MouseButton1Click:Connect(function() extra.setSniperRunning(not run) end)
 
 extra.getRuntime=function()
     return {sniper=run,mailTake=takeRun,stall=stRun,trader=extra.traderRunning==true,
-        upkeep=extra.upkeepEnabled==true,claimTasks=extra.claimTasksEnabled==true,potions=itemRule.isEnabled(),taskAutomation=extra.taskAutomation==true,wheel=extra.wheelAutomation==true}
+        upkeep=extra.upkeepEnabled==true,claimTasks=extra.claimTasksEnabled==true,potions=itemRule.isEnabled(),taskAutomation=extra.taskAutomation==true,wheel=extra.wheelAutomation==true,traderSell=extra.traderSellRunning==true}
 end
 task.spawn(function()
     local previous={}
@@ -3424,6 +3622,7 @@ end
 extra.applyRuntime=function(runtime)
     if type(runtime)~="table" then return end
     if type(runtime.trader)=="boolean" then extra.setTraderRunning(runtime.trader) end
+    if type(runtime.traderSell)=="boolean" then extra.setTraderSellRunning(runtime.traderSell) end
     if type(runtime.upkeep)=="boolean" then extra.setUpkeep(runtime.upkeep) end
     if type(runtime.claimTasks)=="boolean" then extra.setClaimTasks(runtime.claimTasks) end
     if type(runtime.taskAutomation)=="boolean" then extra.setTaskAutomation(runtime.taskAutomation) end
