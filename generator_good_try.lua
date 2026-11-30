@@ -314,6 +314,9 @@ do
                                         else
                                             handled[index]=true
                                             local buyOk,result=invoke(trader,"buy",index)
+                                            if buyOk and type(result)=="table" and result.ok and good.id=="roll_1000000" and extra.recordTraderPurchase then
+                                                extra.recordTraderPurchase(price)
+                                            end
                                             if not running or session~=current then return end
                             if buyOk and type(result)=="table" and result.ok then
                                                 remaining=money-price
@@ -2323,6 +2326,7 @@ do
         local ok,data=pcall(function() return Http:JSONDecode(readfile(endpointFile)) end)
         if ok and type(data)=="table" and type(data.url)=="string" and type(data.token)=="string" then
             cfg.url=data.url cfg.token=data.token cfg.enabled=data.enabled==true
+            if type(data.bindingId)=="string" and #data.bindingId<=64 then cfg.bindingId=data.bindingId end
         end
     end
     local function validUrl(url)
@@ -2375,6 +2379,56 @@ do
     local function saveSettings()
         return writeVerified(endpointFile,cfg)
     end
+    if cfg.token~="" and not cfg.bindingId then
+        cfg.bindingId=Http:GenerateGUID(false)
+        if not saveSettings() then warn("[GGT] Не удалось сохранить идентификатор привязки Telegram.") end
+    end
+    do
+        local path="GGT/trader_notifications_"..tostring(plr.UserId)..".json"
+        local pending={}
+        local canSave=type(readfile)=="function" and type(writefile)=="function" and type(isfile)=="function"
+        if canSave then
+            local checked,exists=pcall(isfile,path)
+            if not checked then canSave=false
+            elseif exists then
+                local ok,data=pcall(function() return Http:JSONDecode(readfile(path)) end)
+                if ok and type(data)=="table" and data.version==1 and type(data.events)=="table" then
+                    for _,event in ipairs(data.events) do
+                        if type(event)=="table" and type(event.id)=="string" and #event.id==32 and event.id:match("^[a-f0-9]+$")
+                            and type(event.binding)=="string" and #event.binding<=64 and type(event.price)=="number" and event.price>=0 and event.price<=1e15 and event.price%1==0 then
+                            table.insert(pending,event)
+                        else canSave=false break end
+                    end
+                else canSave=false end
+            end
+        end
+        local function persist()
+            if canSave and not writeVerified(path,{version=1,events=pending}) then canSave=false end
+            if not canSave then warn("[GGT] Очередь уведомлений не сохранена; уведомления будут только в памяти.") end
+        end
+        extra.recordTraderPurchase=function(price)
+            if not cfg.enabled or cfg.token=="" or not cfg.bindingId or type(price)~="number" or price<0 or price>1e15 or price%1~=0 then return end
+            local id=Http:GenerateGUID(false):gsub("%-",""):lower()
+            table.insert(pending,{id=id,binding=cfg.bindingId,price=price})
+            persist()
+        end
+        task.spawn(function()
+            while g.Parent do
+                local event
+                if cfg.enabled and cfg.token~="" and cfg.bindingId then
+                    for _,candidate in ipairs(pending) do if candidate.binding==cfg.bindingId then event=candidate break end end
+                end
+                if event then
+                    local response=extra.mailRequest("POST","/api/events/trader-purchase",{event_id=event.id,price=event.price})
+                    if type(response)=="table" and (response.StatusCode or response.Status)==200 then
+                        for i,candidate in ipairs(pending) do if candidate.id==event.id then table.remove(pending,i) break end end
+                        persist()
+                    end
+                end
+                task.wait(event and 5 or 10)
+            end
+        end)
+    end
     local panel=ui("Frame",{Size=u(1,0,1,0),BackgroundColor3=bg,Visible=false,Active=true,ZIndex=40},m,10,1)
     hideSettingsActionsBehind(panel)
     local title=lb(panel,"Telegram: привязка аккаунта",u(1,-55,0,26),u(0,12,0,8),tx,18)
@@ -2405,7 +2459,7 @@ do
             local statusCode=ok and type(response)=="table" and (response.StatusCode or response.Status)
             local parsed,data=pcall(function() return Http:JSONDecode(type(response)=="table" and (response.Body or response.body) or "") end)
             if statusCode==200 and parsed and type(data)=="table" and type(data.client_token)=="string" and #data.client_token>=32 then
-                cfg={url=target,token=data.client_token,enabled=true}
+                cfg={url=target,token=data.client_token,enabled=true,bindingId=Http:GenerateGUID(false)}
                 local tokenSaved=saveSettings()
                 local codeSaved=true
                 if rememberCode then
