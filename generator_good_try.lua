@@ -349,6 +349,8 @@ do
             {id="potion_speed_5",name="Скорость V"},
             {id="potion_money_5",name="Деньги V"},
             {id="elixir_5",name="Эликсир V"},
+            {id="roll_100000",name="Ролл ×100K"},
+            {id="roll_1000000",name="Ролл ×1M"},
         }
         local known={}
         for _,product in ipairs(products) do known[product.id]=true end
@@ -374,9 +376,12 @@ do
         local sellGeneration=0
         local nextCheck=0
         local rows,reserveRows={},{}
-        local list=ui("ScrollingFrame",{Size=u(1,-2,1,-110),BackgroundTransparency=1,BorderSizePixel=0,
-            ScrollBarThickness=3,CanvasSize=u(0,0,0,136)},sellBody)
-        lb(sellBody,"Цена за 1 · справа остаток; цена 0 — выкл",u(1,-8,0,20),u(0,4,1,-80),sb,17)
+        lb(sellBody,"Предмет",u(0.33,-6,0,20),u(0,8,0,0),sb,17)
+        lb(sellBody,"Цена за 1",u(0.41,-5,0,20),u(0.34,0,0,0),sb,17,Enum.TextXAlignment.Center)
+        lb(sellBody,"Остаток",u(0.23,-4,0,20),u(0.76,0,0,0),sb,17,Enum.TextXAlignment.Center)
+        local list=ui("ScrollingFrame",{Size=u(1,-2,1,-130),Position=u(0,0,0,20),BackgroundTransparency=1,BorderSizePixel=0,
+            ScrollBarThickness=3,CanvasSize=u(0,0,0,#products*34)},sellBody)
+        lb(sellBody,"Цена 0 — не выставлять",u(1,-8,0,20),u(0,4,1,-80),sb,17)
         local sellStatus=lb(sellBody,"",u(1,-8,0,28),u(0,4,1,-60),sb,17)
         sellStatus.TextWrapped=true
         local auto=bt(sellBody,"АВТОПРОДАЖА: ВЫКЛ",u(1,-4,0,30),u(0,2,1,-110),ac,6)
