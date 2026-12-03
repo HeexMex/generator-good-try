@@ -377,7 +377,7 @@ do
         end
         local enabled=false
         local sellGeneration=0
-        local nextCheck=0
+        local nextCheck,nextClaim=0,0
         local rows,reserveRows={},{}
         lb(sellBody,"Предмет",u(0.33,-6,0,20),u(0,8,0,0),sb,17)
         lb(sellBody,"Цена за 1",u(0.41,-5,0,20),u(0.34,0,0,0),sb,17,Enum.TextXAlignment.Center)
@@ -450,8 +450,10 @@ do
             end
         end
         extra.setTraderSellRunning=function(value)
-            enabled=value==true extra.traderSellRunning=enabled
-            sellGeneration+=1 nextCheck=0
+            value=value==true
+            if enabled==value then return end
+            enabled=value extra.traderSellRunning=enabled
+            sellGeneration+=1 nextCheck=0 nextClaim=0
             auto.Text=enabled and "АВТОПРОДАЖА: ВКЛ" or "АВТОПРОДАЖА: ВЫКЛ"
             auto.BackgroundColor3=enabled and danger or ac
             if extra.persistRuntime then extra.persistRuntime() end
@@ -461,7 +463,6 @@ do
         showStatus()
         -- Claim only completed lots. Active listings must never be cancelled here.
         task.spawn(function()
-            local nextClaim=0
             while g.Parent do
                 if enabled and os.clock()>=nextClaim then
                     nextClaim=os.clock()+30
@@ -475,7 +476,10 @@ do
                                 if type(lot)=="table" and (type(lot.id)=="string" or type(lot.id)=="number") and type(lot.payout)=="number" and lot.payout>=0 then
                                     local claimed,response=invoke(market,"claim",lot.id)
                                     if claimed and type(response)=="table" and response.ok then
+                                        nextCheck=0
                                         showStatus("Получены деньги за проданный предмет.")
+                                    elseif enabled and current==sellGeneration then
+                                        showStatus("Не удалось забрать выручку; повторю проверку.")
                                     end
                                     task.wait(0.5)
                                 end
@@ -2745,7 +2749,7 @@ g.Destroying:Connect(function()
     hotkey:Disconnect()
 end)
 
--- Выбор тира и запуск по таймеру или один раз по счётчику круток.
+-- Выбор тира и запуск по наличию или один раз по счётчику круток.
 local itemRule={tiers={true,false,false,false},mode="timer"}
 do
     lb(p9,"Выбери тиры зелий (удача, скорость, деньги):",u(1,-8,0,20),u(0,4,0,0),sb,17)
@@ -2789,7 +2793,7 @@ do
     mode.Activated:Connect(function() if armed or starting then stop() end itemRule.setMode(itemRule.mode=="timer" and "rolls" or "timer") if extra.persistRuntime then extra.persistRuntime() end end)
     info=lb(p9,"По три зелья каждого выбранного тира.",u(1,-8,0,36),u(0,4,0,182),sb,17) info.TextWrapped=true
     itemRule.button=bt(p9,"АВТО-ЗЕЛЬЯ: ВЫКЛ",u(1,-8,0,36),u(0,4,1,-40),ac,8)
-    local function useTiers(current,tiers,due,interval)
+    local function useTiers(current,tiers)
         local inventory=Rem:FindFirstChild("Inventory")
         if not inventory then info.Text="Inventory ещё не доступен; повторю проверку." return end
         local successes,attempts=0,0
@@ -2799,25 +2803,38 @@ do
                 for _,kind in ipairs({"luck","speed","money"}) do
                     if current~=generation or not g.Parent then return end
                     local id="potion_"..kind.."_"..tier
-                    if not due or os.clock()>=(due[id] or 0) then
                         attempts+=1
                         local ok,result=pcall(function() return inventory:InvokeServer("use",id) end)
                         local used=ok and type(result)=="number" and result>0
                         local unknown=not ok or result==nil
-                        if due then due[id]=os.clock()+((used or unknown) and interval*60 or 60) end
                         if used then successes+=1
-                        elseif unknown then lastFailure="нет ответа игры"..(due and "; повтор после интервала" or "")
-                        elseif type(result)=="string" then lastFailure=result..(due and "; повтор через минуту" or "")
-                        else lastFailure="нет предмета или игра отклонила использование"..(due and "; повтор через минуту" or "") end
+                        elseif unknown then lastFailure="нет ответа игры"
+                        elseif type(result)=="string" then lastFailure=result
+                        else lastFailure="нет предмета или игра отклонила использование" end
                         task.wait(0.5)
-                    end
                 end
             end
         end
         if current==generation and attempts>0 then info.Text="Использовано зелий: "..successes.." из "..attempts.."."..(lastFailure and " "..lastFailure or "") end
     end
+    local lastPotionStock=nil
     local connection=Rem:WaitForChild("StateChanged").OnClientEvent:Connect(function(state)
-        if type(state)=="table" and type(state.inv)=="table" then extra.potionWake=true end
+        local slots=type(state)=="table" and type(state.inv)=="table" and state.inv.slots
+        if type(slots)=="table" then
+            local counts={}
+            for _,slot in ipairs(slots) do
+                if type(slot)=="table" and type(slot.id)=="string" and slot.id:match("^potion_%a+_[1-4]$") and type(slot.n)=="number" then
+                    counts[slot.id]=(counts[slot.id] or 0)+slot.n
+                end
+            end
+            local changed=not lastPotionStock
+            if lastPotionStock then
+                for id,count in pairs(counts) do if lastPotionStock[id]~=count then changed=true break end end
+                if not changed then for id in pairs(lastPotionStock) do if counts[id]==nil then changed=true break end end end
+            end
+            lastPotionStock=counts
+            if changed then extra.potionWake=true end
+        end
         if type(state)~="table" or type(state.rollCount)~="number" then return end
         local count=state.rollCount
         observedCount=count observedVersion+=1
@@ -2840,6 +2857,7 @@ do
             armed=true itemRule.button.Text="АВТО-ЗЕЛЬЯ: ВКЛ" itemRule.button.BackgroundColor3=danger
             if extra.persistRuntime then extra.persistRuntime() end
             task.spawn(function()
+                local retryAfter={}
                 while armed and current==generation and g.Parent do
                     extra.potionWake=false
                     local getState=Rem:FindFirstChild("GetState")
@@ -2857,17 +2875,22 @@ do
                                 for _,kind in ipairs({"luck","speed","money"}) do
                                     if not armed or current~=generation or not g.Parent then return end
                                     local id="potion_"..kind.."_"..tier
-                                    if stock[id] then
+                                    if stock[id] and os.clock()>=(retryAfter[id] or 0) then
                                         local used,result=pcall(function() return inventory:InvokeServer("useAll",id) end)
-                                        if used and type(result)=="number" and result>0 then info.Text="Использовано: "..id.." ×"..result
-                                        else info.Text="Не удалось использовать "..id.."; повторю проверку." end
+                                        if used and type(result)=="number" and result>0 then
+                                            retryAfter[id]=os.clock()+3
+                                            info.Text="Использовано: "..id.." ×"..result
+                                        else
+                                            retryAfter[id]=os.clock()+30
+                                            info.Text="Не удалось использовать "..id.."; повторю проверку."
+                                        end
                                         task.wait(0.5)
                                     end
                                 end
                             end
                         end
                     else info.Text="Нет данных инвентаря; повторю проверку." end
-                    for _=1,10 do
+                    for _=1,30 do
                         if not armed or current~=generation or not g.Parent then return end
                         if extra.potionWake then break end
                         task.wait(1)
