@@ -459,6 +459,33 @@ do
         end
         auto.Activated:Connect(function() extra.setTraderSellRunning(not enabled) end)
         showStatus()
+        -- Claim only completed lots. Active listings must never be cancelled here.
+        task.spawn(function()
+            local nextClaim=0
+            while g.Parent do
+                if enabled and os.clock()>=nextClaim then
+                    nextClaim=os.clock()+30
+                    local current=sellGeneration
+                    local market=Rem:FindFirstChild("ItemMarket")
+                    if market then
+                        local ok,result=invoke(market,"mine")
+                        if ok and type(result)=="table" and result.ok and type(result.rows)=="table" then
+                            for _,lot in ipairs(result.rows) do
+                                if not g.Parent or not enabled or current~=sellGeneration then break end
+                                if type(lot)=="table" and (type(lot.id)=="string" or type(lot.id)=="number") and type(lot.payout)=="number" and lot.payout>=0 then
+                                    local claimed,response=invoke(market,"claim",lot.id)
+                                    if claimed and type(response)=="table" and response.ok then
+                                        showStatus("Получены деньги за проданный предмет.")
+                                    end
+                                    task.wait(0.5)
+                                end
+                            end
+                        end
+                    end
+                end
+                task.wait(1)
+            end
+        end)
         task.spawn(function()
             while g.Parent do
                 if enabled and ledgerReady and not ledger.inflight and os.clock()>=nextCheck then
@@ -650,7 +677,7 @@ local stInfo=lb(stCard,"Статус: ВЫКЛ",u(1,-16,1,-70),u(0,8,0,64),tx,17
 local stAutoB=bt(p6,"АВТО-ЛАРЁК: ВЫКЛ",u(1,0,0,40),u(0,0,1,-40),ac,8)
 local afkOn=true
 local bindB,afkB,mailDelayBox,stallDelayBox
-extra.settingsRows=ui("ScrollingFrame",{Size=u(1,0,1,-82),BackgroundTransparency=1,BorderSizePixel=0,ScrollBarThickness=3,CanvasSize=u(0,0,0,535)},p7)
+extra.settingsRows=ui("ScrollingFrame",{Size=u(1,0,1,-82),BackgroundTransparency=1,BorderSizePixel=0,ScrollBarThickness=3,CanvasSize=u(0,0,0,585)},p7)
 do
     local function settingRow(y)
         return ui("Frame",{Size=u(1,-5,0,36),Position=u(0,0,0,y),BackgroundColor3=cd},extra.settingsRows,8,1)
@@ -738,6 +765,7 @@ do
                         if not enabled or not g.Parent then break end
                         if type(entry)=="table" and type(entry.id)=="string" and type(entry.need)=="number" and (tonumber(tasks.progress[entry.id]) or 0)>=entry.need and not tasks.claimed[entry.id] then
                             local claimOk,result=pcall(function() return claim:InvokeServer(entry.id) end)
+                            if claimOk and type(result)=="table" and result.ok then extra.potionWake=true end
                             if extra.reportGameError and (not claimOk or type(result)~="table" or not result.ok) then
                                 extra.reportGameError("Задания",type(result)=="table" and tostring(result.err or "Ошибка получения награды") or "Нет ответа при получении награды")
                             end
@@ -837,6 +865,10 @@ do
     extra.allPurchasesStatus=lb(extra.settingsRows,"",u(1,-10,0,42),u(0,5,0,320),sb,17)
     extra.allPurchasesStatus.TextWrapped=true
     button.Activated:Connect(function() if extra.activateAllPurchases then extra.activateAllPurchases() end end)
+end
+do
+    local button=bt(extra.settingsRows,"ВКЛЮЧИТЬ ВСЕ АВТОФУНКЦИИ",u(1,-5,0,36),u(0,0,0,535),ac,8)
+    button.Activated:Connect(function() if extra.activateAllAutomation then extra.activateAllAutomation() end end)
 end
 do
     local row=ui("Frame",{Size=u(1,-5,0,36),Position=u(0,0,0,365),BackgroundColor3=cd},extra.settingsRows,8,1)
@@ -2714,7 +2746,7 @@ g.Destroying:Connect(function()
 end)
 
 -- Выбор тира и запуск по таймеру или один раз по счётчику круток.
-local itemRule={tiers={true,false,false},mode="timer"}
+local itemRule={tiers={true,false,false,false},mode="timer"}
 do
     lb(p9,"Выбери тиры зелий (удача, скорость, деньги):",u(1,-8,0,20),u(0,4,0,0),sb,17)
     local tierButtons={}
@@ -2734,8 +2766,8 @@ do
             button.BackgroundColor3=itemRule.tiers[i] and ac or cd
         end
     end
-    for i=1,3 do
-        local b=bt(p9,"🧪\n"..i.." ТИР",u(1/3,-8,0,55),u((i-1)/3,4,0,23),cd,8,1)
+    for i=1,4 do
+        local b=bt(p9,"🧪\n"..i.." ТИР",u(1/4,-8,0,55),u((i-1)/4,4,0,23),cd,8,1)
         b.TextSize=14 b.TextWrapped=true tierButtons[i]=b
         b.Activated:Connect(function()
             if armed or starting then stop() end
@@ -2745,14 +2777,14 @@ do
         end)
     end
     itemRule.setTiers({true,false,false})
-    lb(p9,"Интервал (мин):",u(0.52,0,0,25),u(0,4,0,85),sb,17)
-    itemRule.interval=bx(p9,"15",u(0.42,-4,0,25),u(0.58,0,0,85))
+    lb(p9,"Пьются по мере поступления",u(1,-8,0,25),u(0,4,0,85),sb,17)
+    itemRule.interval=bx(p9,"15",u(0.42,-4,0,25),u(0.58,0,0,85)) itemRule.interval.Visible=false
     lb(p9,"Порог круток:",u(0.52,0,0,25),u(0,4,0,116),sb,17)
     itemRule.threshold=bx(p9,"100",u(0.42,-4,0,25),u(0.58,0,0,116))
-    local mode=bt(p9,"РЕЖИМ: ТАЙМЕР",u(1,-8,0,28),u(0,4,0,148),cd,6,1)
+    local mode=bt(p9,"РЕЖИМ: ПО НАЛИЧИЮ",u(1,-8,0,28),u(0,4,0,148),cd,6,1)
     function itemRule.setMode(value)
         itemRule.mode=value=="rolls" and "rolls" or "timer"
-        mode.Text=itemRule.mode=="timer" and "РЕЖИМ: ТАЙМЕР" or "РЕЖИМ: ПО КРУТКАМ"
+        mode.Text=itemRule.mode=="timer" and "РЕЖИМ: ПО НАЛИЧИЮ" or "РЕЖИМ: ПО КРУТКАМ"
     end
     mode.Activated:Connect(function() if armed or starting then stop() end itemRule.setMode(itemRule.mode=="timer" and "rolls" or "timer") if extra.persistRuntime then extra.persistRuntime() end end)
     info=lb(p9,"По три зелья каждого выбранного тира.",u(1,-8,0,36),u(0,4,0,182),sb,17) info.TextWrapped=true
@@ -2762,7 +2794,7 @@ do
         if not inventory then info.Text="Inventory ещё не доступен; повторю проверку." return end
         local successes,attempts=0,0
         local lastFailure=nil
-        for tier=1,3 do
+        for tier=1,4 do
             if tiers[tier] then
                 for _,kind in ipairs({"luck","speed","money"}) do
                     if current~=generation or not g.Parent then return end
@@ -2785,6 +2817,7 @@ do
         if current==generation and attempts>0 then info.Text="Использовано зелий: "..successes.." из "..attempts.."."..(lastFailure and " "..lastFailure or "") end
     end
     local connection=Rem:WaitForChild("StateChanged").OnClientEvent:Connect(function(state)
+        if type(state)=="table" and type(state.inv)=="table" then extra.potionWake=true end
         if type(state)~="table" or type(state.rollCount)~="number" then return end
         local count=state.rollCount
         observedCount=count observedVersion+=1
@@ -2801,20 +2834,44 @@ do
     function itemRule.setEnabled(value)
         if not value then if armed or starting then stop() info.Text="Авто-зелья остановлены." end return end
         if armed or starting then return end
-        if not (itemRule.tiers[1] or itemRule.tiers[2] or itemRule.tiers[3]) then info.Text="Выбери хотя бы один тир." return end
-        local interval=tonumber(itemRule.interval.Text)
+        if not (itemRule.tiers[1] or itemRule.tiers[2] or itemRule.tiers[3] or itemRule.tiers[4]) then info.Text="Выбери хотя бы один тир." return end
         if itemRule.mode=="timer" then
-            if not interval or interval<1 or interval>1440 then info.Text="Укажи интервал от 1 до 1440 минут." return end
             generation+=1 local current=generation
             armed=true itemRule.button.Text="АВТО-ЗЕЛЬЯ: ВКЛ" itemRule.button.BackgroundColor3=danger
             if extra.persistRuntime then extra.persistRuntime() end
             task.spawn(function()
-                local due={}
                 while armed and current==generation and g.Parent do
-                    local updated=tonumber(itemRule.interval.Text)
-                    if updated and updated>=1 and updated<=1440 then interval=updated end
-                    useTiers(current,itemRule.tiers,due,interval)
-                    if armed and current==generation and g.Parent then task.wait(5) end
+                    extra.potionWake=false
+                    local getState=Rem:FindFirstChild("GetState")
+                    local inventory=Rem:FindFirstChild("Inventory")
+                    local ok,state=false,nil
+                    if getState and inventory then ok,state=pcall(function() return getState:InvokeServer() end) end
+                    local slots=ok and type(state)=="table" and type(state.inv)=="table" and state.inv.slots
+                    if type(slots)=="table" then
+                        local stock={}
+                        for _,slot in ipairs(slots) do
+                            if type(slot)=="table" and type(slot.id)=="string" and type(slot.n)=="number" and slot.n>0 then stock[slot.id]=true end
+                        end
+                        for tier=1,4 do
+                            if itemRule.tiers[tier] then
+                                for _,kind in ipairs({"luck","speed","money"}) do
+                                    if not armed or current~=generation or not g.Parent then return end
+                                    local id="potion_"..kind.."_"..tier
+                                    if stock[id] then
+                                        local used,result=pcall(function() return inventory:InvokeServer("useAll",id) end)
+                                        if used and type(result)=="number" and result>0 then info.Text="Использовано: "..id.." ×"..result
+                                        else info.Text="Не удалось использовать "..id.."; повторю проверку." end
+                                        task.wait(0.5)
+                                    end
+                                end
+                            end
+                        end
+                    else info.Text="Нет данных инвентаря; повторю проверку." end
+                    for _=1,10 do
+                        if not armed or current~=generation or not g.Parent then return end
+                        if extra.potionWake then break end
+                        task.wait(1)
+                    end
                 end
             end)
         else
@@ -2856,8 +2913,8 @@ do
 
     local function applyTabFields(config)
         itemRule.stop()
-        local oldTier=math.clamp(math.floor(tonumber(config.potionTier) or (type(config.itemIds)=="string" and tonumber(config.itemIds:match("potion_%a+_(%d)"))) or 1),1,3)
-        itemRule.setTiers(type(config.potionTiers)=="table" and config.potionTiers or {oldTier==1,oldTier==2,oldTier==3})
+        local oldTier=math.clamp(math.floor(tonumber(config.potionTier) or (type(config.itemIds)=="string" and tonumber(config.itemIds:match("potion_%a+_(%d)"))) or 1),1,4)
+        itemRule.setTiers(type(config.potionTiers)=="table" and config.potionTiers or {oldTier==1,oldTier==2,oldTier==3,oldTier==4})
         itemRule.setMode(config.potionMode)
         itemRule.interval.Text=tostring(configNumber(tonumber(config.potionInterval),15,1,1440))
         itemRule.threshold.Text=type(config.itemThreshold)=="string" and config.itemThreshold or "100"
@@ -3450,6 +3507,7 @@ local function buyAllStall(session,stock)
                 local ok,res=pcall(function() return ST:InvokeServer("buy",pid) end)
                 if ok and type(res)=="table" and res.ok then
                     bought=bought+1
+                    extra.potionWake=true
                     stInfo.Text="Покупка ассортимента...\nКуплено за заход: "..bought.." шт."
                     task.wait(0.18)
                 elseif not ok or type(res)~="table" then return bought,"Нет ответа при покупке; проверю остатки позже."
@@ -3668,6 +3726,15 @@ extra.activateAllPurchases=function()
         if not itemRule.isEnabled() then table.insert(issues,"зелья: проверь тир и параметры") end
         extra.allPurchasesStatus.Text=#issues>0 and table.concat(issues,"; ") or "Все режимы включены с текущими настройками."
     end)
+end
+extra.activateAllAutomation=function()
+    extra.setUpkeep(true)
+    extra.setClaimTasks(true)
+    extra.setTaskAutomation(true)
+    extra.setWheelAutomation(true)
+    extra.setTakeRunning(true)
+    extra.setTraderSellRunning(true)
+    extra.activateAllPurchases()
 end
 extra.applyRuntime=function(runtime)
     if type(runtime)~="table" then return end
