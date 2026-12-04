@@ -189,6 +189,36 @@ local st=lb(stC,"Ожидание | Успешных покупок: 0",u(1,-14,
 local tB=bt(p1,"СНАЙПЕР: ВЫКЛ",u(1,0,0,36),u(0,0,1,-36),ac,8)
 local refreshTraderFilters
 do
+    -- StateChanged carries the same item inventory used by the game's UI.
+    local snapshot,receivedAt,version=nil,0,0
+    local function remember(state)
+        local slots=type(state)=="table" and type(state.inv)=="table" and state.inv.slots
+        if type(slots)~="table" then return false end
+        local copy={}
+        for _,slot in ipairs(slots) do
+            if type(slot)~="table" or type(slot.id)~="string" or type(slot.n)~="number" or slot.n~=slot.n or slot.n<0 or slot.n%1~=0 then return false end
+            copy[#copy+1]={id=slot.id,n=slot.n}
+        end
+        snapshot,receivedAt=copy,os.clock()
+        version+=1
+        return true
+    end
+    local changed=Rem:FindFirstChild("StateChanged")
+    local connection=changed and changed.OnClientEvent:Connect(remember)
+    if connection then g.Destroying:Connect(function() connection:Disconnect() end) end
+    extra.readSellInventory=function(remote)
+        local before=version
+        local ok,state=pcall(function() return remote:InvokeServer() end)
+        if not ok or type(state)~="table" then return nil,"Нет ответа GetState" end
+        if version==before then remember(state) end
+        if snapshot and os.clock()-receivedAt<=30 then return snapshot,nil,version end
+        return nil,"В ответе нет свежего inv.slots"
+    end
+    extra.invalidateSellInventory=function(readVersion)
+        if readVersion==version then snapshot=nil end
+    end
+end
+do
     local tabBuy=bt(p4,"ПОКУПКА",u(0.5,-3,0,28),u(0,0,0,0),ac,6)
     local tabSell=bt(p4,"АВТОПРОДАЖА",u(0.5,-3,0,28),u(0.5,3,0,0),cd,6)
     local traderBody=ui("Frame",{Size=u(1,0,1,-34),Position=u(0,0,0,34),BackgroundTransparency=1},p4)
@@ -512,8 +542,7 @@ do
                                 showStatus("Не удалось проверить лоты; повторю позже.")
                             elseif #mine.rows>=20 then showStatus("Все 20 мест на рынке заняты.")
                             else
-                                local stateOk,state=invoke(stateRemote)
-                                local slots=stateOk and type(state)=="table" and type(state.inv)=="table" and state.inv.slots
+                                local slots,inventoryError,inventoryVersion=extra.readSellInventory(stateRemote)
                                 local stock={}
                                 if type(slots)=="table" then for _,slot in ipairs(slots) do
                                     if type(slot)=="table" and known[slot.id] and type(slot.n)=="number" then stock[slot.id]=(stock[slot.id] or 0)+math.max(0,slot.n) end
@@ -529,7 +558,7 @@ do
                                         if n>0 and (stock[product.id] or 0)>reserve then id,price=product.id,n break end
                                     end
                                 end
-                                if type(slots)~="table" then showStatus("Не удалось проверить инвентарь.")
+                                if type(slots)~="table" then showStatus("Инвентарь недоступен: "..tostring(inventoryError)..". Повторю.")
                                 elseif not id then showStatus("Нет предметов сверх заданного остатка.")
                                 else
                                     price=math.clamp(parseM(rows[id].Text),0,1e12)
@@ -539,6 +568,7 @@ do
                                     if writeLedger() then
                                         local sellOk,result=invoke(market,"sell",id,price)
                                         if sellOk and type(result)=="table" and result.ok==true then
+                                            extra.invalidateSellInventory(inventoryVersion)
                                             ledger.counts[id]=math.max(0,(ledger.counts[id] or 0)-1)
                                             ledger.inflight=nil
                                             if writeLedger() then nextCheck=os.clock()+5 showStatus("Выставлен: "..id) else showStatus() end
@@ -1035,6 +1065,26 @@ function extra.plateOriginality(item)
 end
 
 extra.mailInventoryCache=nil
+do
+    local function remember(state)
+        if type(state)~="table" then return end
+        local inventory=state.rawInventory or state.inventory
+        if type(inventory)=="table" then extra.mailInventoryCache=inventory
+        elseif state.sameInventory==true then inventory=extra.mailInventoryCache end
+        local car=state.car
+        if car==nil and state.hasCar==false then car=0 end
+        if type(inventory)=="table" and type(car)=="number" and car>=0 and type(state.wall)=="table" then
+            local mountedId=plateId(rawget(inventory,car))
+            if car==0 or type(mountedId)=="string" then
+                extra.mailInventoryCache=inventory
+            end
+        end
+    end
+    local changed=Rem:FindFirstChild("StateChanged")
+    local conn=changed and changed.OnClientEvent:Connect(remember)
+    if conn then g.Destroying:Connect(function() conn:Disconnect() end) end
+    extra.rememberMailState=remember
+end
 local function scanMyPlates(sortByLabel,suppliedState)
     local pref,bestMap,bestCnt=tostring(plr.UserId).."_",{},0
     local mounted,hasMountState = {},false
@@ -1054,6 +1104,7 @@ local function scanMyPlates(sortByLabel,suppliedState)
     if suppliedState or getState then
         local ok,state=true,suppliedState
         if not state then ok,state=pcall(function() return getState:InvokeServer() end) end
+        if ok and type(state)=="table" then extra.rememberMailState(state) end
         if ok and type(state)=="table" then
             local inventory=state.inventory or state.rawInventory
             if type(inventory)=="table" then extra.mailInventoryCache=inventory
@@ -1174,14 +1225,15 @@ pScroll:GetPropertyChangedSignal("CanvasPosition"):Connect(renderPlateRows)
 pScroll:GetPropertyChangedSignal("AbsoluteSize"):Connect(renderPlateRows)
 
 local function refreshModal()
-    local items=scanMyPlates(true)
+    local items,verified=scanMyPlates(true)
+    if not verified then return 0,false end
     local validSet={} for _,it in ipairs(items) do validSet[it.id]=true end
     for k in pairs(selPlates) do if not validSet[k] then selPlates[k]=nil end end
     updPickTxt()
     pickerItems = items
     pScroll.CanvasSize=u(0,0,0,#items*30)
     renderPlateRows()
-    return #items
+    return #items,true
 end
 
 local function checkMailPlates(ids)
@@ -1207,8 +1259,13 @@ local function checkMailPlates(ids)
 end
 
 pickB.MouseButton1Click:Connect(function()
-    if refreshModal()==0 then
-        mSt.Text="Доступных номеров нет. Открой сейф для обновления инвентаря."
+    local count,verified=refreshModal()
+    if not verified then
+        mSt.Text="Игра ещё не передала состояние номеров. Попробуй снова через несколько секунд."
+        return
+    end
+    if count==0 then
+        mSt.Text="Нет доступных номеров для отправки."
         return
     end
     pModal.Visible=true
