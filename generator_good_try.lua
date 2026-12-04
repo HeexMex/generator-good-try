@@ -491,6 +491,27 @@ do
         end
         auto.Activated:Connect(function() extra.setTraderSellRunning(not enabled) end)
         showStatus()
+        -- Both workers share the same request; the game treats missing rows as empty.
+        local mineBusy,mineCache,mineAt,mineEpoch=false,nil,0,0
+        local function readMine(market)
+            local deadline=os.clock()+10
+            while mineBusy and g.Parent and os.clock()<deadline do task.wait(0.1) end
+            if mineBusy then return nil,"рынок не ответил вовремя" end
+            if mineCache and os.clock()-mineAt<2 then return mineCache end
+            mineBusy=true
+            local epoch=mineEpoch
+            local ok,result=invoke(market,"mine")
+            mineBusy=false
+            if epoch~=mineEpoch then return nil,"состояние рынка обновляется" end
+            if not ok then return nil,"ошибка вызова рынка" end
+            if type(result)~="table" then return nil,"пустой ответ рынка" end
+            if result.ok~=true then return nil,tostring(result.err or result.why or "рынок отклонил запрос"):sub(1,90) end
+            if result.rows~=nil and type(result.rows)~="table" then return nil,"неверный список лотов" end
+            mineCache=result
+            mineAt=os.clock()
+            return result
+        end
+        local function invalidateMine() mineEpoch+=1 mineCache=nil end
         -- Claim only completed lots. Active listings must never be cancelled here.
         task.spawn(function()
             while g.Parent do
@@ -499,12 +520,13 @@ do
                     local current=sellGeneration
                     local market=Rem:FindFirstChild("ItemMarket")
                     if market then
-                        local ok,result=invoke(market,"mine")
-                        if ok and type(result)=="table" and result.ok and type(result.rows)=="table" then
-                            for _,lot in ipairs(result.rows) do
+                        local result=readMine(market)
+                        if result then
+                            for _,lot in ipairs(result.rows or {}) do
                                 if not g.Parent or not enabled or current~=sellGeneration then break end
                                 if type(lot)=="table" and (type(lot.id)=="string" or type(lot.id)=="number") and type(lot.payout)=="number" and lot.payout>=0 then
                                     local claimed,response=invoke(market,"claim",lot.id)
+                                    invalidateMine()
                                     if claimed and type(response)=="table" and response.ok then
                                         nextCheck=0
                                         showStatus("Получены деньги за проданный предмет.")
@@ -535,12 +557,12 @@ do
                         local stateRemote=Rem:FindFirstChild("GetState")
                         if not market or not stateRemote then showStatus("Рынок или инвентарь недоступен.")
                         else
-                            local ok,mine=invoke(market,"mine")
+                            local mine,mineError=readMine(market)
                             if not g.Parent then break end
                             if not enabled or current~=sellGeneration then continue end
-                            if not ok or type(mine)~="table" or not mine.ok or type(mine.rows)~="table" then
-                                showStatus("Не удалось проверить лоты; повторю позже.")
-                            elseif #mine.rows>=20 then showStatus("Все 20 мест на рынке заняты.")
+                            if not mine then
+                                showStatus("Не удалось проверить лоты: "..tostring(mineError)..". Повторю.")
+                            elseif #(mine.rows or {})>=20 then showStatus("Все 20 мест на рынке заняты.")
                             else
                                 local slots,inventoryError,inventoryVersion=extra.readSellInventory(stateRemote)
                                 local stock={}
@@ -567,6 +589,7 @@ do
                                     ledger.inflight=id
                                     if writeLedger() then
                                         local sellOk,result=invoke(market,"sell",id,price)
+                                        invalidateMine()
                                         if sellOk and type(result)=="table" and result.ok==true then
                                             extra.invalidateSellInventory(inventoryVersion)
                                             ledger.counts[id]=math.max(0,(ledger.counts[id] or 0)-1)
